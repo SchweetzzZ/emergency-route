@@ -1,15 +1,15 @@
 import { Module } from "@nestjs/common";
 import { DispatchService } from "./dispatch.service";
-import { PrismaService } from "../prisma/prisma.service";
 import { DispatchController } from "./dispatch.controller";
-import { RabbitMQModule } from "../rabbitMQ/rabbitMQ.module";
+import { DispatchJobsWorker } from "./dispatch.jobs";
 import { VehiculesModule } from "../vehicules/vehicules.module";
-import { KafkaModule } from "../kafka/kafka.module";
+import { RealtimeModule } from "../realtime/realtime.module";
 
 @Module({
-    imports: [RabbitMQModule, VehiculesModule, KafkaModule],
+    imports: [VehiculesModule, RealtimeModule],
     controllers: [DispatchController],
-    providers: [DispatchService, PrismaService],
+    // PrismaService vem do PrismaModule global (antes era registrado de novo aqui e abria outro pool).
+    providers: [DispatchService, DispatchJobsWorker],
     exports: [DispatchService]
 })
 export class DispatchModule { }

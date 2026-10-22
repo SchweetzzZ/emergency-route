@@ -1,16 +1,9 @@
-import { Module, forwardRef } from "@nestjs/common";
-import { JwtModule } from "@nestjs/jwt";
+import { Module } from "@nestjs/common";
 import { RealtimeService } from "./realtime.service";
-import { KafkaModule } from "../kafka/kafka.module";
+import { AuthModule } from "../auth/auth.module";
 
 @Module({
-    imports: [
-        JwtModule.register({
-            secret: process.env.JWT_SECRET || process.env.jwtSecret || "secret",
-            signOptions: { expiresIn: "1d" },
-        }),
-        forwardRef(() => KafkaModule),
-    ],
+    imports: [AuthModule],
     providers: [RealtimeService],
     exports: [RealtimeService],
 })

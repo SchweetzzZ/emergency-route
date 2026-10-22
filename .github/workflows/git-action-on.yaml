@@ -27,8 +27,12 @@ jobs:
       - name: Gerar Prisma Client
         run: npx prisma generate
 
+      - name: Compilar
+        run: npm run build
+
+      # Sem --passWithNoTests: se os testes sumirem, o CI falha.
       - name: Rodar testes
-        run: npm run test -- --passWithNoTests
+        run: npm run test
 
   # PARTE DO CD
   continuos-deployment:

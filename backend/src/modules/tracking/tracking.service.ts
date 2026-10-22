@@ -1,12 +1,12 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { JwtService } from "@nestjs/jwt";
+import { TokenService } from "../auth/token.service";
 import { PrismaService } from "../prisma/prisma.service";
 
 @Injectable()
 export class TrackingService {
     constructor(
         private readonly prisma: PrismaService,
-        private readonly jwtService: JwtService,
+        private readonly tokens: TokenService,
     ) { }
 
     async createDeviceToken(vehiculeId: string) {
@@ -19,12 +19,9 @@ export class TrackingService {
             throw new NotFoundException("Veículo não encontrado");
         }
 
-        const token = await this.jwtService.signAsync(
-            { type: "tracking-device", vehiculeId: vehicule.id },
-            { expiresIn: "12h" },
-        );
+        const { token, expiresInSeconds } = this.tokens.signDevice(vehicule.id);
 
-        return { vehiculeId: vehicule.id, vehiculeName: vehicule.name, token, expiresIn: "12h" };
+        return { vehiculeId: vehicule.id, vehiculeName: vehicule.name, token, expiresInSeconds };
     }
 
     async getHistory(vehiculeId: string) {

@@ -83,9 +83,35 @@ model Telemetry {
 
 model Auditlog {
   id        String   @id @default(uuid())
+  // Id do evento de origem (OutboxMessage.id). Único para que um evento
+  // entregue duas vezes pelo Kafka seja gravado uma vez só.
+  eventId   String?  @unique
   eventType String
   payload   Json
   createdAt DateTime @default(now())
+}
+
+// Padrão outbox: mensagens gravadas na mesma transação do negócio e
+// publicadas depois no Kafka (EVENT) ou no RabbitMQ (JOB) pelo OutboxRelay.
+model OutboxMessage {
+  id          String     @id @default(uuid())
+  kind        OutboxKind
+  destination String
+  key         String?
+  payload     Json
+  delayMs     Int?
+  attempts    Int        @default(0)
+  lastError   String?
+  availableAt DateTime   @default(now())
+  publishedAt DateTime?
+  createdAt   DateTime   @default(now())
+
+  @@index([publishedAt, availableAt])
+}
+
+enum OutboxKind {
+  EVENT
+  JOB
 }
 
 enum IncidentStatus {

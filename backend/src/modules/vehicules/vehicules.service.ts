@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { CreateVehiculeDto, FindVehiculesDto, FindIncidentDto, UpdateVehiculeDto } from "./schema/vehicule-zod";
 import { DistanceUtils } from "../utils/calculate-distance";
@@ -53,7 +53,7 @@ export class VehiculesService {
             }
         })
         if (!incidentVerify) {
-            throw new Error("Incidente não encontrado")
+            throw new NotFoundException("Incidente não encontrado")
         }
         const statusVehicule = await this.prisma.vehicule.findMany({
             where: {

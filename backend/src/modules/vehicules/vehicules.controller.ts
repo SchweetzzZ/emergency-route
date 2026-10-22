@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Put, Param, Delete, Get, UseGuards } from "@nestjs/common"
+import { Controller, Post, Put, Param, ParseUUIDPipe, Delete, Get, UseGuards, NotFoundException } from "@nestjs/common"
 import { ApiTags, ApiOperation, ApiBody, ApiParam, ApiResponse } from "@nestjs/swagger"
 import { VehiculesService } from "./vehicules.service"
 import type { CreateVehiculeDto, UpdateVehiculeDto } from "./schema/vehicule-zod"
@@ -54,7 +54,7 @@ export class VehiculesController {
             },
         },
     })
-    async updateVehicule(@ZodBody(updateVehiculeSchema) data: UpdateVehiculeDto, @Param("id") id: string) {
+    async updateVehicule(@ZodBody(updateVehiculeSchema) data: UpdateVehiculeDto, @Param("id", ParseUUIDPipe) id: string) {
         return this.vehiculeService.updateVehicule(id, data)
     }
 
@@ -62,7 +62,7 @@ export class VehiculesController {
     @UseGuards(JwtAuthGuard, PermissionGuard, RoleGuard)
     @ApiOperation({ summary: "Excluir veículo por ID" })
     @ApiParam({ name: "id", description: "UUID do veículo" })
-    async deleteVehicule(@Param("id") id: string) {
+    async deleteVehicule(@Param("id", ParseUUIDPipe) id: string) {
         return this.vehiculeService.deleteVehicule(id)
     }
 
@@ -82,17 +82,17 @@ export class VehiculesController {
     @Get("nearest/:incidentId")
     @ApiOperation({ summary: "Encontrar o veículo mais próximo de um incidente" })
     @ApiParam({ name: "incidentId", description: "UUID do incidente para calcular proximidade" })
-    async findNearestVehicule(@Param("incidentId") incidentId: string) {
+    async findNearestVehicule(@Param("incidentId", ParseUUIDPipe) incidentId: string) {
         return this.vehiculeService.findNearestVehicule(incidentId)
     }
 
     @Get(":id")
     @ApiOperation({ summary: "Buscar veículo por ID" })
     @ApiParam({ name: "id", description: "UUID do veículo" })
-    async getVehiculeById(@Param("id") id: string) {
+    async getVehiculeById(@Param("id", ParseUUIDPipe) id: string) {
         const result = await this.vehiculeService.getVehiculeById(id)
         if (!result) {
-            return { message: "Vehicule not found" }
+            throw new NotFoundException("Veículo não encontrado")
         }
         return result
     }
