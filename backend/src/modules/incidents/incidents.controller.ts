@@ -1,6 +1,8 @@
-import { Controller, Post, Put, Delete, Get, Body, Param, UseGuards } from "@nestjs/common";
+import { Controller, Post, Put, Delete, Get, Param, ParseUUIDPipe, UseGuards } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiBody, ApiParam, ApiResponse } from "@nestjs/swagger";
 import type { CreateIncidentDto, UpdateIncidentDto } from "./schemas/incident-zod";
+import { createIncidentSchema, updateIncidentSchema } from "./schemas/incident-zod";
+import { ZodBody } from "../common/decorators/zod.decorator";
 import { IncidentsService } from "./incidents.service";
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard";
 import { PermissionGuard } from "../common/guards/permissions.guard";
@@ -26,11 +28,11 @@ export class IncidentsController {
                 longitude: { type: "number", example: -46.655981 },
                 priority: { type: "number", example: 80 },
             },
-            required: ["type", "location", "description", "status", "latitude", "longitude"],
+            required: ["type", "location", "description", "latitude", "longitude"],
         },
     })
     @ApiResponse({ status: 201, description: "Incidente criado com sucesso." })
-    async createIncident(@Body() data: CreateIncidentDto) {
+    async createIncident(@ZodBody(createIncidentSchema) data: CreateIncidentDto) {
         return this.incidentsService.createIncident(data);
     }
 
@@ -52,7 +54,7 @@ export class IncidentsController {
             },
         },
     })
-    async updatedIncident(@Body() data: UpdateIncidentDto, @Param("id") id: string) {
+    async updatedIncident(@ZodBody(updateIncidentSchema) data: UpdateIncidentDto, @Param("id", ParseUUIDPipe) id: string) {
         return this.incidentsService.updatedIncident(data, id);
     }
 
@@ -60,7 +62,7 @@ export class IncidentsController {
     @UseGuards(JwtAuthGuard, PermissionGuard, RoleGuard)
     @ApiOperation({ summary: "Excluir incidente por ID" })
     @ApiParam({ name: "id", description: "UUID do incidente" })
-    async deleteIncident(@Param("id") id: string) {
+    async deleteIncident(@Param("id", ParseUUIDPipe) id: string) {
         return this.incidentsService.deleteIncident(id);
     }
 
@@ -71,7 +73,7 @@ export class IncidentsController {
     }
 
     @Get("priority")
-    @ApiOperation({ summary: "Listar incidentes prioritários (do Redis cache)" })
+    @ApiOperation({ summary: "Listar os 10 incidentes pendentes mais prioritários" })
     async getPriorityIncidents() {
         return this.incidentsService.getPriorityIncidents();
     }
@@ -79,7 +81,7 @@ export class IncidentsController {
     @Get(":id")
     @ApiOperation({ summary: "Buscar incidente por ID" })
     @ApiParam({ name: "id", description: "UUID do incidente" })
-    async getIncidentById(@Param("id") id: string) {
+    async getIncidentById(@Param("id", ParseUUIDPipe) id: string) {
         return this.incidentsService.getIncidentById(id);
     }
 }

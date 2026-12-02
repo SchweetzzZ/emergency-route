@@ -1,9 +1,9 @@
-import { Controller, Post, Get, Param, Body, UseGuards } from "@nestjs/common";
+import { Controller, Post, Get, Param, ParseUUIDPipe, UseGuards } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiBody, ApiParam, ApiResponse } from "@nestjs/swagger";
 import { DispatchService } from "./dispatch.service";
 import { ZodBody } from "../common/decorators/zod.decorator";
-import { DispatchSchema, DispatchStatusSchema } from "./schemas/zod-validation";
-import type { DispatchDto, DispatchStatusDto } from "./schemas/zod-validation";
+import { AutoDispatchSchema, DispatchSchema, DispatchStatusSchema } from "./schemas/zod-validation";
+import type { AutoDispatchDto, DispatchDto, DispatchStatusDto } from "./schemas/zod-validation";
 import { JwtAuthGuard } from "../common/guards/jwt-auth.guard";
 import { PermissionGuard } from "../common/guards/permissions.guard";
 import { RoleGuard } from "../common/guards/role.guard";
@@ -25,7 +25,7 @@ export class DispatchController {
             required: ["incidentId"],
         },
     })
-    async autoDispatch(@Body() body: { incidentId: string }) {
+    async autoDispatch(@ZodBody(AutoDispatchSchema) body: AutoDispatchDto) {
         return this.dispatchService.autoDispatch(body.incidentId)
     }
 
@@ -80,7 +80,8 @@ export class DispatchController {
         return result
     }
 
-    @Post("/completed")
+    // "/complete" é o que o front (dispatches.html) chama; "/completed" mantido por compatibilidade.
+    @Post(["/completed", "/complete"])
     @UseGuards(JwtAuthGuard, PermissionGuard, RoleGuard)
     @ApiOperation({ summary: "Concluir atendimento do incidente" })
     @ApiBody({
@@ -97,6 +98,22 @@ export class DispatchController {
         return result
     }
 
+    @Post("/cancel")
+    @UseGuards(JwtAuthGuard, PermissionGuard, RoleGuard)
+    @ApiOperation({ summary: "Cancelar despacho", description: "Libera a viatura e devolve o incidente para a fila se ele ficar sem atendimento." })
+    @ApiBody({
+        schema: {
+            type: "object",
+            properties: {
+                assignmentId: { type: "string", example: "uuid-da-atribuicao" },
+            },
+            required: ["assignmentId"],
+        },
+    })
+    async cancelDispatch(@ZodBody(DispatchStatusSchema) data: DispatchStatusDto) {
+        return this.dispatchService.cancelDispatch(data)
+    }
+
     @Get()
     @ApiOperation({ summary: "Listar todos os despachos / atribuições" })
     async listAssignments() {
@@ -106,7 +123,7 @@ export class DispatchController {
     @Get(":id")
     @ApiOperation({ summary: "Buscar despacho por ID" })
     @ApiParam({ name: "id", description: "UUID da atribuição/despacho" })
-    async getAssignmentById(@Param("id") id: string) {
+    async getAssignmentById(@Param("id", ParseUUIDPipe) id: string) {
         return this.dispatchService.getAssignmentById(id)
     }
 

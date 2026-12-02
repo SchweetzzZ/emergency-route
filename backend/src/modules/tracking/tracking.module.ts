@@ -1,21 +1,15 @@
 import { Module } from "@nestjs/common";
-import { JwtModule } from "@nestjs/jwt";
 import { TrackingController } from "./tracking.controller";
 import { TrackingService } from "./tracking.service";
-import { PrismaModule } from "../prisma/prisma.module";
 import { TrackingScheduler } from "./tracking.scheduler";
-import { KafkaModule } from "../kafka/kafka.module";
+import { TelemetryIngestService } from "./telemetry-ingest.service";
+import { AuthModule } from "../auth/auth.module";
+import { RealtimeModule } from "../realtime/realtime.module";
 
 @Module({
-    imports: [
-        PrismaModule,
-        KafkaModule,
-        JwtModule.register({
-            secret: process.env.JWT_SECRET || process.env.jwtSecret || "secret",
-        }),
-    ],
+    imports: [AuthModule, RealtimeModule],
     controllers: [TrackingController],
-    providers: [TrackingService, TrackingScheduler],
+    providers: [TrackingService, TrackingScheduler, TelemetryIngestService],
     exports: [TrackingService],
 })
 export class TrackingModule { }

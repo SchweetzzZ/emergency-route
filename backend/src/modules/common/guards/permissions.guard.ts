@@ -1,11 +1,9 @@
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
-import { Permission } from "../enums/permissions.enum";
-import { Role } from "../enums/roles.enum";
+import { Permission, hasPermission } from "../enums/permissions.enum";
 import { PERMISSION_KEY } from "../decorators/permission.decorator";
 
 @Injectable()
-
 export class PermissionGuard implements CanActivate {
     constructor(private reflector: Reflector) { }
 
@@ -16,12 +14,12 @@ export class PermissionGuard implements CanActivate {
         )
         const { user } = context.switchToHttp().getRequest()
 
-        if (!user) throw new UnauthorizedException("User not found")
+        if (!user) throw new UnauthorizedException("Usuário não autenticado")
 
-        if (user.role === Role.ADMIN) return true
-
+        // TODO (Fase 1): negar por padrão quando a rota não declarar permissão.
+        // Mantido liberado por enquanto nas rotas de incidentes/viaturas para facilitar os testes.
         if (!requiredPermissions || requiredPermissions.length === 0) return true
 
-        return requiredPermissions.every(permission => user.permissions.includes(permission))
+        return requiredPermissions.every((permission) => hasPermission(user, permission))
     }
 }

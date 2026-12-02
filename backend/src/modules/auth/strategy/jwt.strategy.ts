@@ -1,29 +1,37 @@
 import { ExtractJwt, Strategy } from "passport-jwt"
 import { PassportStrategy } from "@nestjs/passport"
-import { Injectable } from "@nestjs/common"
+import { Injectable, UnauthorizedException } from "@nestjs/common"
 import { Request } from "express"
+import { env } from "../../../config/env"
+import { USER_AUDIENCE, UserTokenPayload } from "../token.service"
+import { permissionsForRole } from "../../common/enums/permissions.enum"
 
-const coockieExtractor = (req: Request) => {
-    return req.cookies.access_token
-}
+const cookieExtractor = (req: Request) => req?.cookies?.access_token ?? null
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
     constructor() {
         super({
             jwtFromRequest: ExtractJwt.fromExtractors([
-                coockieExtractor,
-                ExtractJwt.fromAuthHeaderAsBearerToken(),]),
+                cookieExtractor,
+                ExtractJwt.fromAuthHeaderAsBearerToken(),
+            ]),
             ignoreExpiration: false,
-            secretOrKey: process.env.JWT_SECRET || 'secret',
+            secretOrKey: env().JWT_SECRET,
+            // Tokens de dispositivo têm outro segredo e outra audience: são recusados aqui.
+            audience: USER_AUDIENCE,
         })
     }
-    async validate(payload: any) {
+
+    validate(payload: UserTokenPayload & { type?: string }) {
+        if (payload.type === "tracking-device" || !payload.sub) {
+            throw new UnauthorizedException("Token não é de usuário")
+        }
         return {
             id: payload.sub,
             email: payload.email,
             role: payload.role,
-            permissions: payload.permissions,
+            permissions: permissionsForRole(payload.role),
         }
     }
 }

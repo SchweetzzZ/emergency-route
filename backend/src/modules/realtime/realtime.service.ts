@@ -1,3 +1,4 @@
+import { Inject, Logger } from "@nestjs/common";
 import {
     ConnectedSocket,
     MessageBody,
@@ -8,10 +9,14 @@ import {
     WebSocketServer,
     WsException,
 } from "@nestjs/websockets";
-import { JwtService } from "@nestjs/jwt";
 import { Server, Socket } from "socket.io";
-import { KafkaService } from "../kafka/kafka.service";
+import { z } from "zod";
 import { TrackingInputDTO, TrackingSchema } from "../tracking/schemas/zod-validation";
+import { TokenService } from "../auth/token.service";
+import { EVENT_BUS, TOPICS } from "../messaging/messaging.types";
+import type { EventBus } from "../messaging/messaging.types";
+import { PERMISSIONS, Permission, hasPermission, permissionsForRole } from "../common/enums/permissions.enum";
+import { corsOrigins } from "../../config/env";
 
 type TrackerSocketData = {
     type: "tracking-device";
@@ -23,128 +28,133 @@ type DashboardSocketData = {
     userId: string;
     email: string;
     role: string;
+    permissions: Permission[];
 };
+
+type SocketAuth = TrackerSocketData | DashboardSocketData;
+
+const vehiculeRoomSchema = z.object({ vehiculeId: z.string().uuid() });
+const incidentRoomSchema = z.object({ incidentId: z.string().uuid() });
 
 @WebSocketGateway({
     namespace: "/realtime",
-    cors: { origin: "*" },
+    cors: { origin: corsOrigins(), credentials: true },
     transports: ["websocket"],
 })
 export class RealtimeService implements OnGatewayConnection, OnGatewayDisconnect {
+    private readonly logger = new Logger(RealtimeService.name);
+
     @WebSocketServer()
     server: Server;
 
     constructor(
-        private readonly jwtService: JwtService,
-        private readonly kafkaService: KafkaService,
+        private readonly tokens: TokenService,
+        @Inject(EVENT_BUS) private readonly events: EventBus,
     ) { }
 
     handleConnection(client: Socket) {
-        try {
-            const suppliedToken = client.handshake.auth?.token || client.handshake.headers.authorization;
-            const rawToken = typeof suppliedToken === "string"
-                ? suppliedToken.replace(/^Bearer\s+/i, "").trim()
-                : undefined;
+        const suppliedToken = client.handshake.auth?.token || client.handshake.headers.authorization;
+        const rawToken = typeof suppliedToken === "string"
+            ? suppliedToken.replace(/^Bearer\s+/i, "").trim()
+            : undefined;
 
-            if (!rawToken) {
-                client.emit("requires_auth", "Autenticação JWT necessária");
-                client.disconnect(true);
-                return;
-            }
+        if (!rawToken) {
+            client.emit("requires_auth", "Autenticação JWT necessária");
+            client.disconnect(true);
+            return;
+        }
 
-            const payload = this.jwtService.verify(rawToken, {
-                secret: process.env.JWT_SECRET || process.env.jwtSecret || "secret",
-            });
-
-            if (payload.type === "tracking-device" && typeof payload.vehiculeId === "string") {
-                client.data.auth = {
-                    type: "tracking-device",
-                    vehiculeId: payload.vehiculeId,
-                } satisfies TrackerSocketData;
-                return;
-            }
-
-            client.data.auth = {
-                type: "user",
-                userId: payload.sub,
-                email: payload.email,
-                role: payload.role,
-            } satisfies DashboardSocketData;
-        } catch {
+        const auth = this.authenticate(rawToken);
+        if (!auth) {
             client.emit("requires_auth", "Token JWT inválido ou expirado");
             client.disconnect(true);
+            return;
         }
+        client.data.auth = auth;
     }
 
     handleDisconnect(client: Socket) {
-        console.log(`Socket desconectado: ${client.id}`);
+        this.logger.debug(`Socket desconectado: ${client.id}`);
+    }
+
+    /** Tenta como usuário; se não for, tenta como dispositivo. Segredos diferentes para cada um. */
+    private authenticate(token: string): SocketAuth | undefined {
+        try {
+            const user = this.tokens.verifyUser(token);
+            return {
+                type: "user",
+                userId: user.sub,
+                email: user.email,
+                role: user.role,
+                permissions: permissionsForRole(user.role),
+            };
+        } catch { /* não é token de usuário */ }
+
+        try {
+            const device = this.tokens.verifyDevice(token);
+            return { type: "tracking-device", vehiculeId: device.vehiculeId };
+        } catch {
+            return undefined;
+        }
+    }
+
+    private requireUser(client: Socket, permission?: Permission): DashboardSocketData {
+        const auth = client.data.auth as SocketAuth | undefined;
+        if (!auth || auth.type !== "user") {
+            throw new WsException("Apenas operadores podem fazer isso.");
+        }
+        if (permission && !hasPermission(auth, permission)) {
+            throw new WsException("Sem permissão para isso.");
+        }
+        return auth;
     }
 
     @SubscribeMessage("vehicule_join")
-    handleVehiculeJoin(
-        @ConnectedSocket() client: Socket,
-        @MessageBody() payload: { vehiculeId: string },
-    ) {
-        const auth = client.data.auth as TrackerSocketData | DashboardSocketData | undefined;
-
-        if (!auth || auth.type !== "user") {
-            throw new WsException("Apenas operadores podem acompanhar viaturas.");
-        }
-
-        client.join(`vehicule:${payload.vehiculeId}`);
+    handleVehiculeJoin(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
+        // Localização é dado pessoal: só quem tem tracking:read entra na sala.
+        this.requireUser(client, PERMISSIONS.tracking.read);
+        const parsed = vehiculeRoomSchema.safeParse(payload);
+        if (!parsed.success) throw new WsException("vehiculeId inválido.");
+        client.join(`vehicule:${parsed.data.vehiculeId}`);
     }
 
     @SubscribeMessage("vehicule_leave")
-    handleVehiculeLeave(
-        @ConnectedSocket() client: Socket,
-        @MessageBody() payload: { vehiculeId: string },
-    ) {
-        client.leave(`vehicule:${payload.vehiculeId}`);
+    handleVehiculeLeave(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
+        const parsed = vehiculeRoomSchema.safeParse(payload);
+        if (parsed.success) client.leave(`vehicule:${parsed.data.vehiculeId}`);
     }
 
     @SubscribeMessage("incident_join")
-    handleIncidentJoin(
-        @ConnectedSocket() client: Socket,
-        @MessageBody() payload: { incidentId: string },
-    ) {
-        client.join(`incident:${payload.incidentId}`);
+    handleIncidentJoin(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
+        this.requireUser(client, PERMISSIONS.incident.read);
+        const parsed = incidentRoomSchema.safeParse(payload);
+        if (!parsed.success) throw new WsException("incidentId inválido.");
+        client.join(`incident:${parsed.data.incidentId}`);
     }
 
     @SubscribeMessage("incident_leave")
-    handleIncidentLeave(
-        @ConnectedSocket() client: Socket,
-        @MessageBody() payload: { incidentId: string },
-    ) {
-        client.leave(`incident:${payload.incidentId}`);
+    handleIncidentLeave(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
+        const parsed = incidentRoomSchema.safeParse(payload);
+        if (parsed.success) client.leave(`incident:${parsed.data.incidentId}`);
     }
 
     @SubscribeMessage("location.update")
-    async handleLocationUpdate(
-        @ConnectedSocket() client: Socket,
-        @MessageBody() payload: unknown,
-    ) {
-        const auth = client.data.auth as TrackerSocketData | DashboardSocketData | undefined;
+    async handleLocationUpdate(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
+        const auth = client.data.auth as SocketAuth | undefined;
 
-        if (!auth || (auth.type === "user" && auth.role !== "ADMIN")) {
+        // Dispositivos enviam a própria posição; usuários só se puderem gerenciar dispositivos
+        // (é o caso das páginas de teste no navegador).
+        if (!auth || (auth.type === "user" && !hasPermission(auth, PERMISSIONS.tracking.manageDevices))) {
             throw new WsException("Socket não autorizado para enviar localização.");
         }
 
-        const parsed = TrackingSchema.safeParse(payload);
-
-        if (!parsed.success) {
-            throw new WsException({
-                message: "Payload de localização inválido.",
-                issues: parsed.error.issues,
-            });
-        }
-
-        const data: TrackingInputDTO = parsed.data;
+        const data = this.parseLocation(payload);
 
         if (auth.type === "tracking-device" && data.vehiculeId !== auth.vehiculeId) {
             throw new WsException("Este dispositivo não pode atualizar outra viatura.");
         }
 
-        await this.kafkaService.publishLocation(data);
+        await this.publishLocation(data);
 
         client.emit("location.accepted", {
             eventId: data.eventId,
@@ -152,25 +162,28 @@ export class RealtimeService implements OnGatewayConnection, OnGatewayDisconnect
         });
     }
 
-    // Development-only route simulator used by the admin dashboard.
+    // Simulador de rota usado pelo painel admin (desenvolvimento).
     @SubscribeMessage("location.simulate")
-    async handleSimulatedLocation(
-        @ConnectedSocket() client: Socket,
-        @MessageBody() payload: unknown,
-    ) {
-        const auth = client.data.auth as TrackerSocketData | DashboardSocketData | undefined;
+    async handleSimulatedLocation(@ConnectedSocket() client: Socket, @MessageBody() payload: unknown) {
+        this.requireUser(client, PERMISSIONS.tracking.manageDevices);
+        await this.publishLocation(this.parseLocation(payload));
+    }
 
-        if (!auth || auth.type !== "user" || auth.role !== "ADMIN") {
-            throw new WsException("Apenas administradores podem simular telemetria.");
-        }
-
+    private parseLocation(payload: unknown): TrackingInputDTO {
         const parsed = TrackingSchema.safeParse(payload);
-
         if (!parsed.success) {
-            throw new WsException("Payload de simulação inválido.");
+            throw new WsException({
+                message: "Payload de localização inválido.",
+                issues: parsed.error.issues,
+            });
         }
+        return parsed.data;
+    }
 
-        await this.kafkaService.publishLocation(parsed.data);
+    private publishLocation(data: TrackingInputDTO) {
+        // Vai direto para o Kafka (sem outbox): não há transação de banco aqui,
+        // e o "location.accepted" só sai depois que o broker confirmou.
+        return this.events.publish(TOPICS.LOCATION, { id: data.eventId, key: data.vehiculeId, payload: data });
     }
 
     emitVehiculeLocationUpdate(
@@ -182,7 +195,7 @@ export class RealtimeService implements OnGatewayConnection, OnGatewayDisconnect
         accuracy: number | null,
         capturedAt: string,
     ) {
-        this.server.to(`vehicule:${vehiculeId}`).emit("vehicule.location.updated", {
+        this.server?.to(`vehicule:${vehiculeId}`).emit("vehicule.location.updated", {
             vehiculeId,
             latitude,
             longitude,
@@ -193,7 +206,10 @@ export class RealtimeService implements OnGatewayConnection, OnGatewayDisconnect
         });
     }
 
-    notifyDispatchAssigned(vehiculeId: string, payload: unknown) {
-        this.server.to(`vehicule:${vehiculeId}`).emit("dispatch_assigned", payload);
+    notifyDispatchAssigned(payload: { vehiculeId: string; incidentId: string; assignmentId: string }) {
+        this.server
+            ?.to(`vehicule:${payload.vehiculeId}`)
+            .to(`incident:${payload.incidentId}`)
+            .emit("dispatch_assigned", payload);
     }
 }

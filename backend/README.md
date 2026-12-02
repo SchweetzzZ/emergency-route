@@ -4,7 +4,8 @@ NestJS API for emergency dispatch and real-time vehicle tracking. The system use
 
 ## Modules
 
-- **Dispatch:** creates incidents, assigns the nearest available vehicle, and tracks the assignment lifecycle: `ASSIGNED → ACCEPTED → EN_ROUTE → ARRIVED → COMPLETED`.
+- **Dispatch:** creates incidents, assigns the nearest available vehicle, and tracks the assignment lifecycle: `ASSIGNED → ACCEPTED → EN_ROUTE → ARRIVED → COMPLETED` (or `CANCELLED`, manually or when nobody accepts within `DISPATCH_ACCEPT_TIMEOUT_MS`).
+- **Messaging:** `EventBus` (Kafka) and `JobQueue` (RabbitMQ) interfaces plus a transactional outbox. See [Messaging](#messaging).
 - **Tracking:** receives live GPS telemetry through WebSocket, records history, and updates operators in real time.
 - **Realtime:** authenticates Socket.IO clients and publishes dispatch and location events to subscribed vehicle rooms.
 
@@ -16,8 +17,8 @@ Telemetry is WebSocket-first. HTTP remains available for authenticated read oper
 Tracker
   → WebSocket: location.update
   → validates device token and payload
-  → Kafka: location-updates
-  → consumer writes Telemetry and updates Vehicule
+  → EventBus (Kafka): location-updates
+  → consumer group "telemetry-writer" writes Telemetry and updates Vehicule
   → WebSocket: vehicule.location.updated
   → Operator dashboard
 ```
@@ -53,6 +54,26 @@ The tracker stores unconfirmed positions in a local queue. Each event has a stab
 
 `eventId` is unique and makes Kafka retries idempotent. `capturedAt` records when GPS captured the position, rather than when the server received it.
 
+## Messaging
+
+Services never call Kafka or RabbitMQ directly. They depend on two small interfaces in `src/modules/messaging/messaging.types.ts`:
+
+| Interface | Used for | Default adapter | Dev/test adapter |
+| --- | --- | --- | --- |
+| `EventBus` | Facts that happened, read by many consumers (telemetry, audit) | `KafkaEventBus` | `InMemoryEventBus` |
+| `JobQueue` | Work done once, with retry and optional delay (dispatch notification, accept timeout) | `RabbitJobQueue` | `InMemoryJobQueue` |
+
+The adapter is chosen by `EVENT_BUS_DRIVER` / `JOB_QUEUE_DRIVER`. Setting both to `memory` runs the API without Kafka or RabbitMQ. A Redis Streams / BullMQ adapter can be added later without touching the services.
+
+### Outbox
+
+Business code writes messages to the `OutboxMessage` table **in the same database transaction** as the change (`OutboxService.add(tx, [...])`). `OutboxRelay` publishes them every second, leasing rows with `FOR UPDATE SKIP LOCKED` and retrying with backoff. A broker outage no longer blocks dispatches, and no message is sent for a change that was rolled back. Delivery is at-least-once: `Auditlog.eventId` and `Telemetry.clientEventId` are unique so duplicates are ignored.
+
+### Failure handling
+
+- Kafka: invalid or failing messages go to `<topic>.dlq` instead of stopping the consumer.
+- RabbitMQ: each job `X` has `X`, `X.delay` (TTL then back to `X`) and `X.dlq`. Failed jobs are retried 3 times, then dead-lettered. The connection reconnects automatically.
+
 ## Kafka delivery guarantee
 
 Location events are sent with `acks: -1`:
@@ -78,7 +99,9 @@ POST /tracking/device-token/:vehiculeId
 Authorization: Bearer <admin-user-token>
 ```
 
-The device token expires after 12 hours and can only publish positions for its associated vehicle.
+User and device tokens are signed with **different secrets and audiences** (`JWT_SECRET` / `DEVICE_JWT_SECRET`), so a device token is never accepted as a user login and vice versa. The device token expires after `DEVICE_TOKEN_TTL_SECONDS` (12 hours by default) and can only publish positions for its associated vehicle.
+
+Location is personal data: every `/tracking/*` route and the `vehicule_join` socket event require the `tracking:read` permission (ADMIN only for now). Permissions are derived from the role on every request (`permissionsForRole`).
 
 ## Tracking read endpoints
 
@@ -91,6 +114,7 @@ The device token expires after 12 hours and can only publish positions for its a
 
 ```bash
 cd backend
+cp .env.example .env   # fill JWT_SECRET and DEVICE_JWT_SECRET
 npm install
 npm exec prisma generate
 npm exec prisma migrate deploy
@@ -108,4 +132,5 @@ docker compose up --build
 ```bash
 npm exec prisma validate
 npm run build
+npm test
 ```
