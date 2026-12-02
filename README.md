@@ -53,17 +53,17 @@ flowchart LR
     R[[RabbitMQ]]
     TW[Consumer<br/>telemetry-writer]
 
-    T -- location.update --> WS
-    WS -- acks: -1 --> K
+    T -->|"location.update"| WS
+    WS -->|"acks: -1"| K
     K --> TW --> PG
-    TW -. vehicule.location.updated .-> D
+    TW -.->|"vehicule.location.updated"| D
 
-    D -- HTTP --> REST --> DS
-    DS -- mesma transação --> PG
+    D -->|"HTTP"| REST --> DS
+    DS -->|"mesma transação"| PG
     DS --> OB
     OB --> RL
-    RL -- eventos / auditoria --> K
-    RL -- jobs / timeout --> R
+    RL -->|"eventos / auditoria"| K
+    RL -->|"jobs / timeout"| R
     R --> DS
 ```
 
